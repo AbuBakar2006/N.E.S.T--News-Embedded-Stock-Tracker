@@ -1,0 +1,140 @@
+N.E.S.T. (News-Embedded Stock Tracker) - DATASET INFORMATION
+=============================================================
+Prepared for the ML course project. This file documents the data only; all code,
+figures and results are in NEST_Stock_Prediction_Steps_01_to_10_Complete_corrected_numbering.ipynb.
+
+
+1. DATASET AND SOURCE
+---------------------
+Name:        FNSPID - Financial News and Stock Price Integration Dataset
+Citation:    Dong, Z., Fan, Z., and Peng, Z. (2024), "FNSPID: A Comprehensive
+             Financial News and Stock Price Integration Dataset",
+             arXiv:2402.06698. https://arxiv.org/abs/2402.06698
+Repository:  https://huggingface.co/datasets/Zihan1004/FNSPID
+Host/repo:   Hugging Face dataset Zihan1004/FNSPID
+Licence:     CC BY-NC 4.0 (non-commercial; attribute the source as above).
+Availability: Public, downloadable without a paid account.
+Coverage:    Financial news and daily OHLCV prices, 1999-2023 (study window
+             used here: 2019-01-01 to 2023-12-15; last news date 2023-12-16).
+
+Files used from the archive:
+  - Stock_price/full_history.zip - one daily OHLCV CSV per ticker.
+  - Stock_news/All_external.csv (~5.7 GB) - news tagged with a stock symbol.
+  - Stock_news/nasdaq_exteral_data.csv (~23 GB) - second news source.
+The two news files are merged and exactly de-duplicated (every All_external
+record for the studied tickers also appears in the Nasdaq file). News is read
+in 500,000-row chunks; only Date, Article_title, Stock_symbol and Publisher
+are kept, so the full archive never has to fit in RAM.
+
+Source size: 13.06 M + 15.55 M raw news rows (about 28.7 M rows) plus one
+price file per ticker - far above the course minimum of 10,000 rows.
+
+
+2. STOCK UNIVERSE AND SELECTION RULE
+------------------------------------
+Selection was fixed before modelling: screen every FNSPID ticker that passes a
+pre-filter (318 tickers) and retain every ticker with at least one tagged
+headline on at least 90% of its trading days in EACH calendar year 2019-2023,
+plus a complete, non-spliced price history.
+
+Selected (7 tickers): AMD, BABA, CVX, GOOG, INTC, T, WMT.
+This is a rule-based multi-sector selection (semiconductors, e-commerce,
+energy, internet, telecom, retail), not a hand-picked list of mega-cap tech
+names. Starting in 2019 is the earliest start that yields a multi-stock panel
+(1, 4, 5, 7, 13 qualifying tickers for start years 2016-2020).
+
+
+3. MODELLING PANEL AND SPLIT
+----------------------------
+Raw aligned stock-sessions in the window:  8,743
+Removed: 343 segment-2 warm-up rows (50-session lookback after the FNSPID
+price splice) and 7 rows whose label crosses the splice.
+Final modelling rows:                      8,393 stock-day observations
+Aligned headlines used:                   51,374 (9.6% rolled forward from
+                                          weekend/holiday dates; 42 end-of-window
+                                          headlines dropped under the safe rule)
+Unique headlines scored by FinBERT:       44,089
+
+Chronological split (70% / 15% / 15%), by date, never random:
+  Train      5,768 rows (51.9% up)
+  Validation 1,309 rows (49.0% up)
+  Test       1,316 rows (52.0% up; 2023-03-21 to 2023-12-15)
+The test split was used only once, after model and variant selection.
+
+DATASET-SIZE COMPLIANCE NOTE: the raw FNSPID source satisfies the ">10,000
+rows" course requirement by a very large margin. The leakage-safe final
+modelling panel is 8,393 rows, i.e. BELOW 10,000 at the modelling-row level.
+This is stated openly rather than hidden. Reaching 10,000+ model rows requires
+extending the rule-based universe (13 tickers qualify from a 2020 start) and
+re-running all experiments; the reported results have not been silently
+recomputed for that larger panel.
+
+
+4. TARGET AND FEATURES
+----------------------
+Task: binary classification of next-trading-day direction.
+Target: y_t = 1 if the next-session total return is positive, else 0.
+        The future return (fwd_ret) is used only to create y_t and is never
+        included as an input feature.
+
+Independent variables (26 numeric features):
+  Price/volume (18): r_0, r_1, r_2, r_3, r_4, mom_5, mom_20, rsi_14, c_ma5,
+    c_ma20, c_ma50, ma5_ma20, vol_5, vol_20, vol_ratio, range_hl,
+    volu_rel20, volu_chg.
+  Sentiment/coverage (8): s_has_news, s_news_abn, s_net, s_net_std,
+    s_frac_pos, s_frac_neg, s_net_ma5, s_net_abn20.
+Experiment D replaces numeric features with TF-IDF vectors of each stock-day's
+aligned headline text.
+
+Feature sets: A = price only (18), B = sentiment only (8), C = A + B (26).
+Main variables of interest: trailing returns and volatility (recent price
+dynamics), price-to-moving-average ratios (trend), s_net and s_news_abn
+(news tone and unusual news intensity), s_has_news (coverage indicator).
+
+
+5. PREPROCESSING AND LEAKAGE CONTROL
+------------------------------------
+- Timestamps parsed as UTC; headlines are assigned to the next trading session
+  after the 16:00 America/New_York close (primary "safe" alignment). A
+  one-session-shift same-day variant is used only as a sensitivity test.
+- FNSPID price files are spliced at 2020-07-06 (two download snapshots with
+  different adjustment baselines). Returns and all rolling features are
+  computed strictly within a segment; the splice-crossing label is dropped.
+- Headlines are scored with FinBERT (ProsusAI/finbert, revision 0bc2ac10...),
+  giving positive/negative/neutral probabilities; VADER is also computed for
+  comparison. Per stock-day, scores are aggregated into the 8 features above.
+  Counts are normalised against each stock's own trailing history.
+- Missing price-feature warm-ups are dropped; remaining missing sentiment
+  values are imputed with TRAIN-only medians and flagged by s_has_news.
+- Standardisation is fitted per stock on TRAIN rows only (mean/std), so no
+  validation or test statistic enters a transformation.
+- No one-hot, label or target encoding is used. Ticker is a grouping key only.
+  Experiment D's TF-IDF vocabulary is fitted inside each model pipeline.
+- Return outliers are detected with the 1.5*IQR rule but retained: they are
+  genuine market moves. Classes are near balanced (49-52% up), so no SMOTE,
+  reweighting or threshold tuning is applied.
+- Model selection uses validation ROC-AUC with small, pre-specified grids;
+  the test split is untouched until the single final evaluation.
+
+
+6. REPRODUCIBILITY
+------------------
+Notebook: NEST_Stock_Prediction_Steps_01_to_10_Complete_corrected_numbering.ipynb
+Environment: Google Colab; expected libraries numpy, pandas, matplotlib,
+seaborn, scipy, scikit-learn, torch, transformers, huggingface_hub, psutil,
+pyarrow and vaderSentiment. Exact versions, seeds, model parameters, split
+boundaries and runtimes are printed by Step 1.7 and Step 10.3 and written to
+reproducibility.json. Master metrics are written to results_table.csv.
+Seed: 42 (Python, NumPy and hash seed). Cache location:
+/content/drive/MyDrive/NEST/cache (or a local fallback if Drive is absent).
+Steps 1-10 of the notebook reproduce acquisition, EDA, preprocessing,
+modelling, evaluation, interpretation and the presentation/viva guide.
+
+Academic integrity: all numbers in the notebook are generated from the cited
+public dataset by the notebook code; no result has been hand-edited. Any
+external wording must be cited, and the separate report must pass the course
+similarity/AI-content policy.
+
+Associated files deliberately kept out of scope for this phase: the original
+uncorrected notebook, exported .py files, report PDF, README.md,
+requirements.txt, presentation and ZIP package.
